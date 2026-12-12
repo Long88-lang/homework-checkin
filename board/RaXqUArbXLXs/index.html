@@ -97,7 +97,7 @@ function mqttStr(str){
   const bytes = Array.from(new TextEncoder().encode(str));
   return [bytes.length >> 8, bytes.length & 255].concat(bytes);
 }
-function mqttConnect(onReady, onMessage){
+function mqttConnect(onReady, onMessage, onPuback){
   const ws = new WebSocket(SYNC.broker, "mqtt");
   ws.binaryType = "arraybuffer";
   const clientId = "wb-" + Math.random().toString(16).slice(2, 10);
@@ -114,6 +114,8 @@ function mqttConnect(onReady, onMessage){
     if(type === 2){ /* CONNACK */
       ping = setInterval(function(){ try{ ws.send(new Uint8Array([0xc0, 0])); }catch(e){} }, 50000);
       onReady(ws);
+    }else if(type === 4){ /* PUBACK */
+      if(onPuback) onPuback();
     }else if(type === 3 && onMessage){ /* PUBLISH */
       const tlen = (data[idx] << 8) | data[idx + 1];
       const payload = new TextDecoder().decode(data.slice(idx + 2 + tlen, idx + rem));
@@ -146,14 +148,17 @@ function syncPush(){
   syncTimer = setTimeout(function(){
     try{
       const payload = JSON.stringify({ date: DATA.date, done: done, updatedAt: new Date().toISOString() });
+      const prog = document.getElementById("prog");
       mqttConnect(function(sock){
         const topic = SYNC.topicPrefix + DATA.date;
         const body = mqttStr(topic).concat([0, 7], Array.from(new TextEncoder().encode(payload)));
         sock.send(mqttPacket(0x33, body)); /* PUBLISH QoS1, broker queues for the reader */
-        setTimeout(function(){ try{ sock.close(); }catch(e){} }, 800);
-      }, null);
-    }catch(e){ /* 下次打勾再推 */ }
-  }, 600);
+        setTimeout(function(){ try{ sock.close(); }catch(e){} }, 5000);
+      }, null, function(){
+        if(prog && prog.textContent.indexOf("已同步") < 0) prog.textContent += " · 已同步 ✓";
+      });
+    }catch(e){ /* 下次打开页面会重发 */ }
+  }, 200);
 }
 
 function storeKey(){ return "whiteboard-done-" + DATA.date; }
@@ -208,6 +213,7 @@ async function init(){
   loadDone();
   render();
   syncPull();
+  if(Object.keys(done).length) syncPush();
   if(localStorage.getItem("whiteboard-hint-closed") === "1"){
     document.getElementById("hint").style.display = "none";
   }
