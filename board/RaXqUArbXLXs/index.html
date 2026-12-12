@@ -83,7 +83,7 @@ let done = {};
    妈妈打勾后把进度以保留消息发到随机主题，我这边订阅同一主题就能读到。
    主题带随机串；进度只是打勾状态，不含姓名学校等敏感信息。 */
 const SYNC = {
-  broker: "wss://broker.emqx.io:8084/mqtt",
+  brokers: ["wss://broker.emqx.io:8084/mqtt", "wss://broker.connectmq.com:8084/mqtt"],
   topicPrefix: "whiteboard/RaXqUArbXLXs/"
 };
 let syncTimer = null;
@@ -97,8 +97,8 @@ function mqttStr(str){
   const bytes = Array.from(new TextEncoder().encode(str));
   return [bytes.length >> 8, bytes.length & 255].concat(bytes);
 }
-function mqttConnect(onReady, onMessage, onPuback){
-  const ws = new WebSocket(SYNC.broker, "mqtt");
+function mqttConnect(onReady, onMessage, onPuback, brokerUrl){
+  const ws = new WebSocket(brokerUrl || SYNC.brokers[0], "mqtt");
   ws.binaryType = "arraybuffer";
   const clientId = "wb-" + Math.random().toString(16).slice(2, 10);
   let ping = null;
@@ -149,13 +149,17 @@ function syncPush(){
     try{
       const payload = JSON.stringify({ date: DATA.date, done: done, updatedAt: new Date().toISOString() });
       const prog = document.getElementById("prog");
-      mqttConnect(function(sock){
-        const topic = SYNC.topicPrefix + DATA.date;
-        const body = mqttStr(topic).concat([0, 7], Array.from(new TextEncoder().encode(payload)));
-        sock.send(mqttPacket(0x33, body)); /* PUBLISH QoS1, broker queues for the reader */
-        setTimeout(function(){ try{ sock.close(); }catch(e){} }, 5000);
-      }, null, function(){
-        if(prog && prog.textContent.indexOf("已同步") < 0) prog.textContent += " · 已同步 ✓";
+      SYNC.brokers.forEach(function(brokerUrl){
+        try{
+          mqttConnect(function(sock){
+            const topic = SYNC.topicPrefix + DATA.date;
+            const body = mqttStr(topic).concat([0, 7], Array.from(new TextEncoder().encode(payload)));
+            sock.send(mqttPacket(0x33, body)); /* PUBLISH QoS1, broker queues for the reader */
+            setTimeout(function(){ try{ sock.close(); }catch(e){} }, 5000);
+          }, null, function(){
+            if(prog && prog.textContent.indexOf("已同步") < 0) prog.textContent += " · 已同步 ✓";
+          }, brokerUrl);
+        }catch(e){}
       });
     }catch(e){ /* 下次打开页面会重发 */ }
   }, 200);
