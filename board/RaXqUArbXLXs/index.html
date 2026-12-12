@@ -79,6 +79,83 @@ const FALLBACK = {
 let DATA = FALLBACK;
 let done = {};
 
+/* 打勾同步：EMQX 免费公共 MQTT 服务器（无需注册、国内可达）。
+   妈妈打勾后把进度以保留消息发到随机主题，我这边订阅同一主题就能读到。
+   主题带随机串；进度只是打勾状态，不含姓名学校等敏感信息。 */
+const SYNC = {
+  broker: "wss://broker.emqx.io:8084/mqtt",
+  topicPrefix: "whiteboard/RaXqUArbXLXs/"
+};
+let syncTimer = null;
+function mqttPacket(type, body){
+  const out = [type];
+  let len = body.length;
+  do{ let b = len % 128; len = Math.floor(len / 128); if(len > 0) b |= 0x80; out.push(b); }while(len > 0);
+  return new Uint8Array(out.concat(body));
+}
+function mqttStr(str){
+  const bytes = Array.from(new TextEncoder().encode(str));
+  return [bytes.length >> 8, bytes.length & 255].concat(bytes);
+}
+function mqttConnect(onReady, onMessage){
+  const ws = new WebSocket(SYNC.broker, "mqtt");
+  ws.binaryType = "arraybuffer";
+  const clientId = "wb-" + Math.random().toString(16).slice(2, 10);
+  let ping = null;
+  ws.onopen = function(){
+    const body = mqttStr("MQTT").concat([4, 2, 0, 60], mqttStr(clientId));
+    ws.send(mqttPacket(0x10, body));
+  };
+  ws.onmessage = function(ev){
+    const data = new Uint8Array(ev.data);
+    let idx = 1, mult = 1, rem = 0;
+    while(idx < data.length){ const b = data[idx++]; rem += (b & 127) * mult; mult *= 128; if(!(b & 128)) break; }
+    const type = data[0] >> 4;
+    if(type === 2){ /* CONNACK */
+      ping = setInterval(function(){ try{ ws.send(new Uint8Array([0xc0, 0])); }catch(e){} }, 50000);
+      onReady(ws);
+    }else if(type === 3 && onMessage){ /* PUBLISH */
+      const tlen = (data[idx] << 8) | data[idx + 1];
+      const payload = new TextDecoder().decode(data.slice(idx + 2 + tlen, idx + rem));
+      onMessage(payload);
+    }
+  };
+  ws.onclose = function(){ if(ping) clearInterval(ping); };
+  ws.onerror = function(){ try{ ws.close(); }catch(e){} };
+  return ws;
+}
+function syncPull(){
+  try{
+    const ws = mqttConnect(function(sock){
+      const topic = SYNC.topicPrefix + DATA.date;
+      sock.send(mqttPacket(0x82, [0, 1].concat(mqttStr(topic), [0])));
+      setTimeout(function(){ try{ sock.close(); }catch(e){} }, 6000);
+    }, function(payload){
+      try{
+        const j = JSON.parse(payload);
+        if(j && j.date === DATA.date && j.done && typeof j.done === "object"){
+          done = Object.assign({}, done, j.done);
+          saveDone(); render();
+        }
+      }catch(e){}
+    });
+  }catch(e){ /* 同步失败不影响本地打勾 */ }
+}
+function syncPush(){
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(function(){
+    try{
+      const payload = JSON.stringify({ date: DATA.date, done: done, updatedAt: new Date().toISOString() });
+      mqttConnect(function(sock){
+        const topic = SYNC.topicPrefix + DATA.date;
+        const body = mqttStr(topic).concat([0, 7], Array.from(new TextEncoder().encode(payload)));
+        sock.send(mqttPacket(0x33, body)); /* PUBLISH QoS1, broker queues for the reader */
+        setTimeout(function(){ try{ sock.close(); }catch(e){} }, 800);
+      }, null);
+    }catch(e){ /* 下次打勾再推 */ }
+  }, 600);
+}
+
 function storeKey(){ return "whiteboard-done-" + DATA.date; }
 function loadDone(){ try{ done = JSON.parse(localStorage.getItem(storeKey()) || "{}"); }catch(e){ done = {}; } }
 function saveDone(){ try{ localStorage.setItem(storeKey(), JSON.stringify(done)); }catch(e){} }
@@ -112,7 +189,7 @@ function render(){
       btn.appendChild(box); btn.appendChild(body);
       btn.onclick = function(){
         done[task.id] = !done[task.id];
-        saveDone(); render();
+        saveDone(); render(); syncPush();
       };
       groupsEl.appendChild(btn);
     });
@@ -130,6 +207,7 @@ async function init(){
   }catch(e){ /* 用内置示例 */ }
   loadDone();
   render();
+  syncPull();
   if(localStorage.getItem("whiteboard-hint-closed") === "1"){
     document.getElementById("hint").style.display = "none";
   }
